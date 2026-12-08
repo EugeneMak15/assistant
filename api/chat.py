@@ -416,6 +416,34 @@ def run_chat_turn(
     if is_usb_matrix_request(user_text):
         return _run_usb_matrix_turn(history, user_message)
 
+    # A bare model name or an explicit model lookup is a catalog request, not
+    # an invitation to ask for more specs or choose a different device.
+    model_text = user_message.strip()
+    lookup = re.fullmatch(r"(?:show(?: me)?|find|look up|search for)\s+(.+?)\s*[?.!]?", model_text, re.I)
+    if lookup:
+        model_text = lookup.group(1).strip()
+    if re.fullmatch(r"[A-Za-z0-9]+(?:[\s-]+[A-Za-z0-9]+){1,5}", model_text):
+        from .product_rules import mentioned_catalog_skus
+        from .db import get_conn
+        conn = get_conn()
+        try:
+            named = mentioned_catalog_skus(conn, model_text)
+        finally:
+            conn.close()
+        if len(named) == 1:
+            sku = named[0]
+            return {
+                "message": f"Here is {sku} in the catalog.", "chips": [],
+                "state_update": {}, "ready_to_search": True,
+                "search_query": sku,
+                "_scenario_plan": {
+                    "flow": "catalog_listing", "requested_categories": [],
+                    "scenario_type": "other", "scenario_summary": sku,
+                    "clarifying_questions": [],
+                },
+                "_scenario_answers": {}, "_clarification_round": 0,
+            }
+
     # A catalog-wide TAA request does not name a device category.  Treat it as a
     # deliberate filtered catalog lookup instead of asking the model to invent a
     # category (or producing an empty candidate set).

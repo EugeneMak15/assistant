@@ -115,22 +115,33 @@ def requested_wall_screens(text: str) -> int | None:
 def mentioned_catalog_skus(conn, text: str) -> list[str]:
     """Resolve explicit model/series names without guessing from generic specs."""
     normalized = " " + " ".join(re.findall(r"[A-Z0-9]+", text.upper())) + " "
-    matches = []
+    exact_matches = []
+    alias_matches = []
+    suffix_aliases: dict[str, set[str]] = {}
     accessory_request = bool(re.search(r"\b(?:mount|mounting|bracket|rack kit|rackmount|accessor(?:y|ies))\b", text, re.I))
     for sku, category in conn.execute(
         "SELECT id, category FROM products WHERE (site_category IS NULL OR site_category!='Discontinued') "
         "AND (stock_status IS NULL OR stock_status NOT IN ('Discontinued','Out of Stock','Not in Feed')) "
         "ORDER BY id"
     ):
-        if (category == "accessory" or sku.endswith("-EXT")) and not accessory_request:
-            continue
         parts = sku.upper().split("-")
         if len(parts) < 2:
             continue
         full = " " + " ".join(parts) + " "
         if full in normalized:
-            matches.append(sku)
+            exact_matches.append(sku)
             continue
+        if (category == "accessory" or sku.endswith("-EXT")) and not accessory_request:
+            continue
+        # A distinctive model suffix may be unambiguous without the BG prefix:
+        # "XTREME-F" uniquely names BG-IPGEAR-XTREME-F. Never guess if two
+        # catalog products share the same suffix.
+        for length in range(2, len(parts)):
+            suffix = parts[-length:]
+            if len(suffix[0]) >= 4:
+                alias_key = " " + " ".join(suffix) + " "
+                if alias_key in normalized:
+                    suffix_aliases.setdefault(alias_key, set()).add(sku)
         family = parts[1]
         if family == "IPGEAR" and len(parts) > 2:
             alias = " IPGEAR " + parts[2] + " "
@@ -139,8 +150,26 @@ def mentioned_catalog_skus(conn, text: str) -> list[str]:
         else:
             continue
         if alias in normalized:
-            matches.append(sku)
-    return matches
+            alias_matches.append(sku)
+    if exact_matches:
+        # A family SKU can be a prefix of a longer exact SKU. For example,
+        # BG-IPGEAR-XTREME must not also match BG-IPGEAR-XTREME-F.
+        def separately_named(sku: str) -> bool:
+            prefix = " " + " ".join(sku.upper().split("-")) + " "
+            overlaps = sum(
+                normalized.count(" " + " ".join(other.upper().split("-")) + " ")
+                for other in exact_matches if other.startswith(sku + "-")
+            )
+            return normalized.count(prefix) > overlaps
+        return [sku for sku in exact_matches if separately_named(sku)]
+    unique_suffixes = [
+        (len(alias.split()), next(iter(skus)))
+        for alias, skus in suffix_aliases.items() if len(skus) == 1
+    ]
+    if unique_suffixes:
+        longest = max(length for length, _ in unique_suffixes)
+        return sorted({sku for length, sku in unique_suffixes if length == longest})
+    return alias_matches
 
 
 def _json_list(value) -> list:

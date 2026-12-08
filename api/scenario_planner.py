@@ -871,6 +871,17 @@ def _find_matching_skus_for_flow_a(requested_categories: list[str], answers: dic
             [row[0] for row in rows], [], answers, question
         )
 
+    if not requested_categories and question:
+        from api.product_rules import mentioned_catalog_skus
+        from api.db import get_conn
+        conn = get_conn()
+        try:
+            named = mentioned_catalog_skus(conn, question)
+        finally:
+            conn.close()
+        if len(named) == 1:
+            return named
+
     # USB peripheral matrices have no HDMI ports; the video-matrix SQL path
     # would reject them and return unrelated HDMI hardware instead.
     if len(requested_categories) <= 1 and (

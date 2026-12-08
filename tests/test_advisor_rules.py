@@ -15,7 +15,7 @@ except ImportError:
 
 from api.scenario_planner import _find_matching_skus_for_flow_a
 from api.chat import run_chat_turn, _is_catalog_browse_request
-from api.product_rules import camera_family_key, camera_family_variants, hard_mismatch, is_selected_source_distribution, requested_distance_m, requested_ports, requested_video
+from api.product_rules import camera_family_key, camera_family_variants, hard_mismatch, is_selected_source_distribution, mentioned_catalog_skus, requested_distance_m, requested_ports, requested_video
 from api import db
 
 
@@ -23,6 +23,32 @@ class AdvisorRulesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         db.DB_PATH = Path(__file__).resolve().parents[1] / "products.db"
+
+    def test_exact_and_unique_short_model_names(self):
+        conn = db.get_conn()
+        try:
+            for query in ("BG-IPGEAR-XTREME-F", "xtreme-f", "IPGEAR XTREME F"):
+                with self.subTest(query=query):
+                    self.assertEqual(mentioned_catalog_skus(conn, query), ["BG-IPGEAR-XTREME-F"])
+            self.assertEqual(mentioned_catalog_skus(conn, "BG-IPGEAR-XTREME-CORE"),
+                             ["BG-IPGEAR-XTREME-CORE"])
+            self.assertEqual(mentioned_catalog_skus(conn, "compare BG-IPGEAR-XTREME and BG-IPGEAR-XTREME-F"),
+                             ["BG-IPGEAR-XTREME", "BG-IPGEAR-XTREME-F"])
+            self.assertEqual(mentioned_catalog_skus(conn, "xtreme-w"), [])
+        finally:
+            conn.close()
+
+    @patch("api.chat.OpenAI")
+    def test_short_model_lookup_skips_clarification_and_ranking(self, mock_openai):
+        for query in ("xtreme-f", "BG-IPGEAR-XTREME-F", "show me xtreme-f"):
+            with self.subTest(query=query):
+                result = run_chat_turn([], query, {})
+                self.assertTrue(result["ready_to_search"])
+                self.assertEqual(result["_scenario_plan"]["flow"], "catalog_listing")
+                self.assertEqual(result["search_query"], "BG-IPGEAR-XTREME-F")
+                self.assertEqual(_find_matching_skus_for_flow_a([], {}, result["search_query"]),
+                                 ["BG-IPGEAR-XTREME-F"])
+        mock_openai.assert_not_called()
 
     def test_8k_four_sources_one_tv(self):
         skus = _find_matching_skus_for_flow_a(
